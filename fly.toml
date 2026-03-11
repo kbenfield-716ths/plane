@@ -1,0 +1,120 @@
+# Fly.io Configuration for Unified JamboHub + Plane
+# Single app deployment with shared database and authentication
+
+app = "jambohub"
+primary_region = "iad"
+
+[build]
+  builder = "docker"
+  dockerfile = "./Dockerfile.unified"
+
+[env]
+  # Core settings
+  DEBUG = "false"
+  ENVIRONMENT = "production"
+
+  # JamboHub Settings
+  FLASK_ENV = "production"
+  FLASK_DEBUG = "false"
+
+  # Plane Settings
+  ALLOWED_HOSTS = "jambohub.fly.dev,localhost"
+  CORS_ALLOWED_ORIGINS = "https://jambohub.fly.dev,http://localhost:3000"
+  WEB_URL = "https://jambohub.fly.dev/admin/plane"
+  SITE_ADDRESS = ":8000"
+
+  # Email Configuration (Gmail SMTP)
+  EMAIL_FROM = "jambohub-admin@gmail.com"
+  EMAIL_HOST = "smtp.gmail.com"
+  EMAIL_PORT = "465"
+  EMAIL_USE_SSL = "true"
+  EMAIL_USE_TLS = "false"
+
+  # Security
+  TRUSTED_PROXIES = "0.0.0.0/0"
+  SECURE_SSL_REDIRECT = "true"
+  SESSION_COOKIE_SECURE = "true"
+  CSRF_COOKIE_SECURE = "true"
+
+  # File uploads
+  FILE_SIZE_LIMIT = "5242880"  # 5MB
+  USE_MINIO = "false"          # Use S3 or local storage
+
+  # API settings
+  API_KEY_RATE_LIMIT = "60/minute"
+
+  # Plane features
+  DOCKERIZED = "1"
+  INSTANCE_CHANGELOG_URL = "https://sites.plane.so/pages/691ef037bcfe416a902e48cb55f59891/"
+
+# Database configuration
+# Uses shared PostgreSQL managed by Fly.io
+[[services]]
+  protocol = "tcp"
+  internal_port = 8000
+
+  [services.concurrency]
+    type = "connections"
+    hard_limit = 1000
+    soft_limit = 800
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+  [services.http_checks]
+    enabled = true
+    interval = 10000
+    timeout = 5000
+    grace_period = 40000
+    method = "GET"
+    path = "/health"
+    protocol = "http"
+    tls_skip_verify = false
+
+[checks]
+  [checks.release_cmd]
+    type = "release"
+    interval = "1m"
+    timeout = "30s"
+    cmd = ["sh", "-c", "cd /app/plane && python manage.py migrate --noinput && cd /app/jambohub && python -c 'from app import create_app; create_app()' && exit 0"]
+
+# Machine configuration
+[[vm]]
+  memory = "1024mb"    # 1GB RAM (can increase to 2048mb if needed)
+  cpu_kind = "shared"
+  cpus = 1             # 1 shared CPU (can increase to 2 for better performance)
+
+# Persistent volumes for data and logs
+[[mounts]]
+  source = "jambohub_data"
+  destination = "/data"
+  processes = ["app"]
+
+[[mounts]]
+  source = "jambohub_logs"
+  destination = "/app/logs"
+  processes = ["app"]
+
+# Environment secrets (set via 'fly secrets set')
+# Run these commands to set secrets:
+# fly secrets set --app jambohub \
+#   SECRET_KEY="<random-key-50-chars>" \
+#   DATABASE_URL="postgresql://..." \
+#   REDIS_URL="redis://..." \
+#   EMAIL_HOST_USER="your-gmail@gmail.com" \
+#   EMAIL_HOST_PASSWORD="<google-app-password>" \
+#   JWT_SECRET="<jwt-secret-key>" \
+#   SENTRY_DSN="<sentry-url-optional>"
+
+# Auto scaling configuration (optional)
+# [auto_scale]
+#   min_machines = 1
+#   max_machines = 3
+#   metric = "cpu"
+#   threshold = 75

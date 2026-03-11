@@ -1,0 +1,87 @@
+# Unified Dockerfile for JamboHub + Plane
+# Runs both Flask (JamboHub) and Django (Plane) in single container
+# Uses supervisord to manage both processes
+# Nginx routes traffic: / → Flask, /admin/ → Django
+
+FROM python:3.12-slim
+
+# Set environment variables
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PORT=8000
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    supervisor \
+    nginx \
+    nodejs \
+    npm \
+    git \
+    curl \
+    postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+
+# ===== SETUP JAMBOHUB (Flask) =====
+
+# Copy JamboHub backend
+COPY jambohub-backend/requirements.txt /app/jambohub/requirements.txt
+RUN pip install -r /app/jambohub/requirements.txt
+
+COPY jambohub-backend /app/jambohub
+WORKDIR /app/jambohub
+RUN mkdir -p /app/jambohub/logs
+
+# ===== SETUP PLANE (Django) =====
+
+WORKDIR /app
+
+# Copy Plane API requirements
+COPY plane-fork/apps/api/requirements.txt /app/plane/requirements.txt
+COPY plane-fork/apps/api/requirements /app/plane/requirements/
+RUN pip install -r /app/plane/requirements.txt --compile --no-cache-dir
+
+# Copy Plane source code
+COPY plane-fork /app/plane
+WORKDIR /app/plane
+
+# Build Plane frontend
+RUN cd /app/plane/apps/web && npm ci --legacy-peer-deps && npm run build
+RUN cd /app/plane/apps/admin && npm ci --legacy-peer-deps && npm run build
+RUN cd /app/plane/apps/space && npm ci --legacy-peer-deps && npm run build
+
+# Create Plane directories
+RUN mkdir -p /app/plane/logs && \
+    mkdir -p /app/plane/static && \
+    chmod -R 777 /app/plane
+
+# ===== CONFIGURATION =====
+
+WORKDIR /app
+
+# Copy supervisord configuration
+COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
+# Copy Nginx configuration
+COPY nginx.conf /etc/nginx/sites-available/default
+RUN rm -f /etc/nginx/sites-enabled/default && \
+    ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default && \
+    nginx -t
+
+# Copy entrypoint script
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# Create persistent volumes
+RUN mkdir -p /data/logs /data/static
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f http://localhost:8000/api/health/ || curl -f http://localhost:8000/health/ || exit 1
+
+EXPOSE 8000
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]
